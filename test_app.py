@@ -479,8 +479,177 @@ class TestGetAllDeals(unittest.TestCase):
             app.fetch_popular_deals_from_api = original_fetch_popular
 
 
+class TestWishlistFeature(unittest.TestCase):
+    """Test wishlist/favorites feature HTML structure in rendered output."""
+
+    @classmethod
+    def setUpClass(cls):
+        """Set up for wishlist tests."""
+        import app
+
+        # Mock API functions to avoid real API calls during testing
+        original_fetch_free = app.fetch_free_games_from_api
+        original_fetch_popular = app.fetch_popular_deals_from_api
+
+        try:
+            cls._mock_free_games = [
+                {
+                    "dealID": "free1",
+                    "title": "Free Game A",
+                    "salePrice": "0.00",
+                    "storeID": "25",
+                    "thumb": ""
+                },
+                {
+                    "dealID": "free2",
+                    "title": "Free Game B",
+                    "salePrice": "0.00",
+                    "storeID": "1",
+                    "steamRatingCount": "1000",
+                    "thumb": ""
+                }
+            ]
+
+            cls._mock_popular_deals = [
+                {
+                    "dealID": "pop1",
+                    "title": "Popular Deal A",
+                    "salePrice": "9.99",
+                    "storeID": "1",
+                    "steamRatingCount": "50000",
+                    "thumb": ""
+                },
+                {
+                    "dealID": "pop2",
+                    "title": "Popular Deal B",
+                    "salePrice": "4.99",
+                    "storeID": "7",
+                    "steamRatingCount": "10000",
+                    "thumb": ""
+                }
+            ]
+
+            def mock_fetch_free():
+                return cls._mock_free_games
+
+            def mock_fetch_popular():
+                return cls._mock_popular_deals
+
+            app.fetch_free_games_from_api = mock_fetch_free
+            app.fetch_popular_deals_from_api = mock_popular
+
+        except Exception:
+            pass  # Ignore errors during setup
+
+    @classmethod
+    def tearDownClass(cls):
+        """Clean up mocks."""
+        import app
+
+        try:
+            original_fetch_free = cls.__dict__.get('_original_fetch_free', None)
+            original_fetch_popular = cls.__dict__.get('_original_fetch_popular', None)
+
+            # Restore if we have originals, otherwise try to get from module
+            if 'fetch_free_games_from_api' in dir(app):
+                app.fetch_free_games_from_api = original_fetch_free or app.__dict__.get('fetch_free_games_from_api')
+            if 'fetch_popular_deals_from_api' in dir(app):
+                app.fetch_popular_deals_from_api = original_fetch_popular or app.__dict__.get('fetch_popular_deals_from_api')
+        except Exception:
+            pass
+
+    def test_heart_toggle_button_present_in_card(self):
+        """Test that heart toggle button exists in each deal card."""
+        import app
+
+        deals = app.get_all_deals()
+        html = app.build_html(deals, "localhost")
+
+        # Each deal card should have a heart-toggle button with data-id attribute (new flex layout)
+        deal_cards = html.split('<div class="deal-card"')
+        self.assertGreater(len(deal_cards), 1, "Should have at least one deal card")
+
+        for card in deal_cards[1:]:  # Skip first empty split
+            # Each card should contain the heart toggle button (with multiple classes)
+            self.assertIn('class="heart-toggle wishlist-btn"', card, "Deal card missing heart-toggle button")
+            self.assertIn('data-id=', card, "Heart button missing data-id attribute")
+
+    def test_wishlist_filter_buttons_present(self):
+        """Test that wishlist filter pill buttons are present in controls section."""
+        import app
+
+        deals = app.get_all_deals()
+        html = app.build_html(deals, "localhost")
+
+        # Should contain wishlist filter section with Show All and Saved buttons
+        self.assertIn('wishlist-filters', html, "Missing wishlist-filters container")
+        self.assertIn('Show All', html, "Missing 'Show All' wishlist filter button")
+        self.assertIn('Saved (', html, "Missing 'Saved (' wishlist filter button with counter")
+
+    def test_wishlist_filter_counter_present(self):
+        """Test that wishlist filter counter is present."""
+        import app
+
+        deals = app.get_all_deals()
+        html = app.build_html(deals, "localhost")
+
+        # Counter should show the count of saved items (will be 0 initially but structure exists)
+        self.assertIn('wishlist-count', html, "Missing wishlist-count element")
+
+    def test_wishlist_filter_button_click_handler_present(self):
+        """Test that JavaScript wishlist filter handler is present."""
+        import app
+
+        deals = app.get_all_deals()
+        html = app.build_html(deals, "localhost")
+
+        # Should contain handleWishlistFilter function
+        self.assertIn('handleWishlistFilter', html, "Missing handleWishlistFilter JavaScript function")
+
+    def test_toggle_favorite_function_present(self):
+        """Test that toggleFavorite JavaScript function is present."""
+        import app
+
+        deals = app.get_all_deals()
+        html = app.build_html(deals, "localhost")
+
+        # Should contain toggleFavorite function
+        self.assertIn('toggleFavorite', html, "Missing toggleFavorite JavaScript function")
+
+    def test_heart_svg_icon_structure(self):
+        """Test that heart SVG icon has proper structure for fill/stroke manipulation."""
+        import app
+
+        deals = app.get_all_deals()
+        html = app.build_html(deals, "localhost")
+
+        # Check for SVG element with fill and stroke attributes
+        self.assertIn('<svg class="heart-icon"', html, "Missing heart-icon SVG")
+        self.assertIn('fill="none"', html, "SVG missing fill attribute")
+        self.assertIn('stroke=', html, "SVG missing stroke attribute")
+
+    def test_aria_label_on_heart_button(self):
+        """Test that heart button has proper accessibility label."""
+        import app
+
+        deals = app.get_all_deals()
+        html = app.build_html(deals, "localhost")
+
+        # Check for aria-label on heart toggle button
+        self.assertIn('aria-label="Add to wishlist"', html, "Heart button missing aria-label")
+
+    def test_wishlist_current_filter_state_present(self):
+        """Test that currentWishlistFilter state variable is declared."""
+        import app
+
+        deals = app.get_all_deals()
+        html = app.build_html(deals, "localhost")
+
+        # The JavaScript should have the currentWishlistFilter variable
+        self.assertIn('currentWishlistFilter', html, "Missing currentWishlistFilter state variable")
+
+
 def run_tests():
-    """Run all tests and print summary."""
     suite = unittest.TestLoader().loadTestsFromModule(__import__(__name__))
     runner = unittest.TextTestRunner(verbosity=2)
     result = runner.run(suite)

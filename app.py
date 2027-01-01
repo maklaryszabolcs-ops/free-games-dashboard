@@ -209,7 +209,9 @@ def fetch_free_games_from_api():
                             "salePrice": "0.00",
                             "originalPrice": deal.get("normalPrice", "0.00"),
                             "url": f"https://www.cheapshark.com/redirect?dealID={deal_id}",
-                            "steamRatingCount": deal.get("steamRatingCount", "0")
+                            "steamRatingCount": deal.get("steamRatingCount", "0"),
+                            "steamRatingPercent": deal.get("steamRatingPercent", 0),
+                            "metacriticScore": deal.get("metacriticScore", 0)
                         })
             except (ValueError, TypeError):
                 continue
@@ -296,7 +298,9 @@ def fetch_popular_deals_from_api():
                                 "originalPrice": str(original_price),
                                 "url": f"https://www.cheapshark.com/redirect?dealID={deal_id}",
                                 "steamRatingCount": deal.get("steamRatingCount", "0"),
-                                "steamAppID": steam_app_id
+                                "steamAppID": steam_app_id,
+                                "steamRatingPercent": deal.get("steamRatingPercent", 0),
+                                "metacriticScore": deal.get("metacriticScore", 0)
                             })
                 except (ValueError, TypeError):
                     # Skip deals with invalid pricing info
@@ -804,13 +808,46 @@ def build_html(deals, local_ip):
             # Set up img src with proper fallback - use the captured thumb_url for fallback
             # If thumb_url contains a Steam CDN URL, we might want to use that as backup too
 
+            # Extract rating values for badges - only show if > 0
+            steam_rating_percent = deal.get("steamRatingPercent", 0)
+            metacritic_score = deal.get("metacriticScore", 0)
+
+            # Build rating badges HTML (only show if value > 0)
+            rating_badges_html = ""
+            if steam_rating_percent and int(steam_rating_percent) > 0:
+                # Escape for HTML attribute
+                steam_rating_escaped = html_escape(str(int(steam_rating_percent)))
+                rating_badges_html += f'''
+                        <div class="rating-badge steam" title="Steam Rating: {int(steam_rating_percent)}%">
+                            <span class="badge-icon">★</span>
+                            <span class="badge-value">{steam_rating_escaped}%</span>
+                        </div>
+                '''
+            if metacritic_score and int(metacritic_score) > 0:
+                # Escape for HTML attribute
+                metacritic_escaped = html_escape(str(int(metacritic_score)))
+                rating_badges_html += f'''
+                        <div class="rating-badge metacritic" title="Metacritic Score: {int(metacritic_score)}">
+                            <span class="badge-icon">◎</span>
+                            <span class="badge-value">{metacritic_escaped}</span>
+                        </div>
+                '''
+
             card_html = f'''
-                <div class="deal-card" data-id="{deal_id}" data-title="{title}" data-thumb="{thumb_url or 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'}" data-store="{store_name}" data-savings="{savings_val_js}" data-price="{price_str}" data-reviews="{deal.get('steamRatingCount', '0')}" data-usd-sale="{deal.get('salePrice', '0')}" data-usd-orig="{deal.get('originalPrice', '0')}">
+                <div class="deal-card" data-id="{deal_id}" data-title="{title}" data-thumb="{thumb_url or 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'}" data-store="{store_name}" data-savings="{savings_val_js}" data-price="{price_str}" data-reviews="{deal.get('steamRatingCount', '0')}" data-usd-sale="{deal.get('salePrice', '0')}" data-usd-orig="{deal.get('originalPrice', '0')}"" data-rating="{steam_rating_percent or ''}">
                     <div class="deal-thumb-wrapper" style="--bg-img: url('{html_escape(img_src)}')">
                         <img src="{img_src}" alt="" class="deal-thumb" onerror="this.onerror=null;this.src='{html_escape(thumb_url)}';this.parentElement.style.setProperty('--bg-img', 'url(' + this.src + ')')">
                     </div>
-                    <div class="deal-title"><a href="{deal_url}" target="_blank" rel="noopener noreferrer">{title}</a></div>
+                    <div class="deal-header-row">
+                        <div class="deal-title"><a href="{deal_url}" target="_blank" rel="noopener noreferrer">{title}</a></div>
+                        <button type="button" class="heart-toggle wishlist-btn" data-id="{deal_id}" aria-label="Add to wishlist">
+                            <svg class="heart-icon" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#667eea" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                                <path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"></path>
+                            </svg>
+                        </button>
+                    </div>
                     <div class="deal-store">{store_name}</div>
+                    {rating_badges_html}
                     <div class="deal-prices">
                         {original_price_html}
                         <span class="sale-price">{price_str}</span>
@@ -991,6 +1028,30 @@ def build_html(deals, local_ip):
             margin-bottom: 12px;
             text-transform: capitalize;
         }}
+        .rating-badge {{
+            display: inline-flex;
+            align-items: center;
+            gap: 4px;
+            padding: 4px 8px;
+            border-radius: 6px;
+            font-size: 0.8rem;
+            font-weight: 600;
+            margin-bottom: 8px;
+            opacity: 0.9;
+        }}
+        .rating-badge.steam {{
+            background: linear-gradient(135deg, #1b2838 0%, #171a21 100%);
+            border: 1px solid #2d4a6e;
+            color: #fff;
+        }}
+        .rating-badge.metacritic {{
+            background: linear-gradient(135deg, #7f294f 0%, #921c4b 100%);
+            border: 1px solid #a81d5e;
+            color: #fff;
+        }}
+        .rating-badge .badge-icon {{
+            font-size: 1rem;
+        }}
         .deal-prices {{
             display: flex;
             align-items: baseline;
@@ -1059,6 +1120,106 @@ def build_html(deals, local_ip):
             background: #1e1e3f;
             color: #fff;
         }}
+        .quick-filters {{
+            display: flex;
+            gap: 8px;
+            margin-bottom: 24px;
+            align-items: center;
+            flex-wrap: wrap;
+        }}
+        .filter-label {{
+            font-size: 0.9rem;
+            opacity: 0.7;
+            white-space: nowrap;
+        }}
+        .quick-filter-pill {{
+            padding: 6px 12px;
+            border-radius: 16px;
+            border: none;
+            background: #2d2d44;
+            color: #aaa;
+            font-size: 0.85rem;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            white-space: nowrap;
+        }}
+        .quick-filter-pill:hover {{
+            background: #3d3d5c;
+            color: #fff;
+        }}
+        .quick-filter-pill.active {{
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: #fff;
+        }}
+
+        .wishlist-filters {{
+            display: flex;
+            gap: 8px;
+            margin-bottom: 16px;
+            align-items: center;
+            flex-wrap: wrap;
+        }}
+
+        .wishlist-filter-btn {{
+            padding: 6px 12px;
+            border-radius: 16px;
+            border: none;
+            background: #1a1a2e;
+            color: #aaa;
+            font-size: 0.85rem;
+            font-weight: 500;
+            cursor: pointer;
+            transition: all 0.2s ease;
+            white-space: nowrap;
+        }}
+
+        .wishlist-filter-btn:hover {{
+            background: #2a2a4e;
+            color: #fff;
+        }}
+
+        .wishlist-filter-btn.active {{
+            background: linear-gradient(135deg, #ff4757 0%, #ff6b8a 100%);
+            color: #fff;
+        }}
+
+        .heart-toggle {{
+            width: 36px;
+            height: 36px;
+            border-radius: 50%;
+            background: transparent;
+            border: none;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            padding: 0;
+            transition: all 0.3s ease;
+            flex-shrink: 0;
+        }}
+
+        .heart-toggle:focus-visible {{
+            outline: none;
+        }}
+
+        .heart-toggle:hover {{
+            transform: scale(1.1);
+        }}
+
+        .heart-toggle.favorited .heart-icon {{
+            fill: #ff4757;
+            stroke: #ff4757;
+        }}
+
+        .heart-toggle.favorited:hover {{
+            transform: scale(1.1);
+        }}
+
+        .wishlist-count {{
+            color: #ff4757;
+            font-weight: 600;
+        }}
     </style>
 </head>
 <body>
@@ -1095,6 +1256,33 @@ def build_html(deals, local_ip):
             {store_filter_buttons_html}
         </div>
 
+        <!-- Quick Filter Pill Buttons -->
+        <div class="quick-filters" id="quickFilters">
+            <span class="filter-label">Quick:</span>
+            <button class="quick-filter-pill active" data-filter="all" onclick="setQuickFilter('all')">
+                Show All
+            </button>
+            <button class="quick-filter-pill" data-filter="free" onclick="setQuickFilter('free')">
+                Only Free
+            </button>
+            <button class="quick-filter-pill" data-filter="under5" onclick="setQuickFilter('under5')">
+                Under $5
+            </button>
+            <button class="quick-filter-pill" data-filter="rated90" onclick="setQuickFilter('rated90')">
+                90%+ Rated
+            </button>
+        </div>
+
+        <!-- Wishlist Filter Pill -->
+        <div class="wishlist-filters" id="wishlistFilters">
+            <button type="button" class="quick-filter-pill wishlist-filter-btn active wishlist-btn" data-filter-wishlist="all" style="position: relative;">
+                Show All
+            </button>
+            <button type="button" class="quick-filter-pill wishlist-filter-btn wishlist-btn" data-filter-wishlist="saved" style="position: relative;">
+                Saved (<span class="wishlist-count">0</span>)
+            </button>
+        </div>
+
         <div id="dealsGrid" class="deals-grid">
             {deal_cards_html}
         </div>
@@ -1110,6 +1298,27 @@ def build_html(deals, local_ip):
 
         // Track current filter state
         let currentStoreFilter = 'All';
+        let quickFilter = 'all'; // 'all', 'free', 'under5', 'rated90'
+        let currentWishlistFilter = 'all'; // 'all' or 'saved'
+
+        // Wishlist functionality - declare savedGameIds at top before updateCards()
+        let savedGameIds = new Set(JSON.parse(localStorage.getItem('saved_game_deals') || '[]'));
+
+        // Quick filter handler function
+        function setQuickFilter(filterType) {{
+            const quickFilterPills = document.querySelectorAll('.quick-filter-pill');
+
+            // Update active pill state
+            quickFilterPills.forEach(pill => {{
+                pill.classList.remove('active');
+                if (pill.getAttribute('data-filter') === filterType) {{
+                    pill.classList.add('active');
+                }}
+            }});
+
+            quickFilter = filterType;
+            updateCards();
+        }}
 
         // Update and render filtered/sorted cards
         function updateCards() {{
@@ -1130,22 +1339,60 @@ def build_html(deals, local_ip):
             // First, show all cards by resetting display styles
             cards.forEach(card => card.style.display = '');
 
-            // Filter cards by search query AND store filter
+            // Filter cards by search query AND store filter AND quick filter AND wishlist
             const filteredCards = cards.filter(card => {{
                 const title = card.getAttribute('data-title') || '';
                 const store = card.getAttribute('data-store');
-                return title.toLowerCase().includes(searchQuery) && (currentStoreFilter === 'All' || store === currentStoreFilter);
+
+                // Basic filters: search and store
+                const matchesSearch = title.toLowerCase().includes(searchQuery);
+                const matchesStore = currentStoreFilter === 'All' || store === currentStoreFilter;
+
+                // Quick filter logic (applied after basic filters)
+                let matchesQuickFilter = true;
+                if (quickFilter !== 'all') {{
+                    const salePriceUSD = parseFloat(card.dataset.usdSale.replace('$', '')) || 0;
+                    const steamRatingPercent = parseInt(card.getAttribute('data-rating') || '0');
+
+                    switch (quickFilter) {{
+                        case 'free':
+                            matchesQuickFilter = salePriceUSD === 0;
+                            break;
+                        case 'under5':
+                            matchesQuickFilter = salePriceUSD <= 5.00;
+                            break;
+                        case 'rated90':
+                            matchesQuickFilter = steamRatingPercent >= 90;
+                            break;
+                    }}
+                }}
+
+                // Wishlist filter logic (applied last) - dealId is string, not number!
+                let matchesWishlist = true;
+                const cardDealId = card.getAttribute('data-id');  // already a string
+                if (savedGameIds.size > 0 && savedGameIds.has(cardDealId)) {{
+                    // If wishlist filter is set to 'all', show everything.
+                    // If set to 'saved', only show saved items.
+                    if (currentWishlistFilter === 'saved') {{
+                        matchesWishlist = true;
+                    }} else {{  // currentWishlistFilter === 'all'
+                        matchesWishlist = false;
+                    }}
+                }}
+
+                return matchesSearch && matchesStore && matchesQuickFilter && matchesWishlist;
             }});
 
             // Clear grid to ensure DOM order updates correctly
             grid.innerHTML = '';
 
             // Sort filtered cards based on sort value
+            // Reverse 'Popular' so most popular games appear first (descending order)
             if (sortValue === 'Popular') {{
                 filteredCards.sort((a, b) => {{
                     const av = parseFloat(a.getAttribute('data-reviews'));
                     const bv = parseFloat(b.getAttribute('data-reviews'));
-                    return (isNaN(av) ? 0 : av) - (isNaN(bv) ? 0 : bv);
+                    return (isNaN(av) ? 0 : av) - (isNaN(bv) ? 0 : bv) * -1;  // descending: most popular first
                 }});
             }} else if (sortValue === 'Biggest Discount') {{
                 filteredCards.sort((a, b) => {{
@@ -1190,18 +1437,6 @@ def build_html(deals, local_ip):
 
         // Add input listener for immediate filtering as user types
         document.getElementById('searchInput').addEventListener('input', updateCards);
-
-        // Attach click handlers to store filter buttons
-        document.addEventListener('DOMContentLoaded', () => {{
-            const filterBtns = document.querySelectorAll('.store-filter-btn');
-            filterBtns.forEach(btn => {{
-                btn.addEventListener('click', (e) => {{
-                    e.preventDefault(); // Prevent default button behavior
-                    const storeName = btn.getAttribute('data-store');
-                    filterByStore(storeName);
-                }});
-            }});
-        }});
 
         // Currency switcher elements
         const currencySwitch = document.getElementById('currencySwitch');
@@ -1264,6 +1499,92 @@ def build_html(deals, local_ip):
                 }}
             }});
         }}
+
+        // Function to toggle favorite status - btn is passed directly (not from event.currentTarget!)
+        function toggleFavorite(btn) {{
+            const dealId = btn.getAttribute('data-id');  // already string, no parseInt needed
+
+            if (savedGameIds.has(dealId)) {{
+                // Remove from favorites
+                savedGameIds.delete(dealId);
+                btn.classList.remove('favorited');
+                btn.querySelector('.heart-icon').setAttribute('fill', 'none');
+                btn.querySelector('.heart-icon').setAttribute('stroke', '#667eea');
+            }} else {{
+                // Add to favorites
+                savedGameIds.add(dealId);
+                btn.classList.add('favorited');
+                btn.querySelector('.heart-icon').setAttribute('fill', '#ff4757');
+                btn.querySelector('.heart-icon').setAttribute('stroke', '#ff4757');
+            }}
+
+            localStorage.setItem('saved_game_deals', JSON.stringify(Array.from(savedGameIds)));
+            updateWishlistCount();
+        }}
+
+        // Function to update wishlist count
+        function updateWishlistCount() {{
+            const wishlistFilterBtns = document.querySelectorAll('.wishlist-filter-btn');
+            const savedCountEl = document.querySelector('.wishlist-count');
+
+            if (savedCountEl) {{
+                savedCountEl.textContent = savedGameIds.size.toLocaleString();
+            }}
+
+            // Highlight cards that are saved (already handled by event delegation on #dealsGrid) - dealId is string!
+            const allCards = Array.from(document.querySelectorAll('.deal-card'));
+            allCards.forEach(card => {{
+                const cardDealId = card.getAttribute('data-id');  // already string, no parseInt needed
+                const heartBtn = card.querySelector('.heart-toggle');
+                if (heartBtn && savedGameIds.has(cardDealId)) {{
+                    heartBtn.classList.add('favorited');
+                }} else {{
+                    heartBtn.classList.remove('favorited');
+                }}
+            }});
+        }}
+
+        // Function to handle wishlist filter clicks - clickedBtn is passed directly (not from event.currentTarget)
+        function handleWishlistFilter(clickedBtn) {{
+            const wishlistFilterBtns = document.querySelectorAll('.wishlist-filter-btn');
+
+            wishlistFilterBtns.forEach(btn => btn.classList.remove('active'));
+            clickedBtn.classList.add('active');
+
+            // Update current wishlist filter state from the clicked button's data attribute
+            currentWishlistFilter = clickedBtn.getAttribute('data-filter-wishlist') || 'all';
+
+            updateCards();
+        }}
+
+        // Event delegation on #dealsGrid for wishlist filter buttons (outside grid) and heart toggles
+        const dealsGrid = document.getElementById('dealsGrid');
+        if (dealsGrid) {{
+            dealsGrid.addEventListener('click', (e) => {{
+                const wishBtn = e.target.closest('.wishlist-filter-btn');
+                const heartBtn = e.target.closest('.heart-toggle');
+
+                if (wishBtn) {{
+                    handleWishlistFilter(wishBtn);
+                }} else if (heartBtn) {{
+                    toggleFavorite(heartBtn);
+                }}
+            }});
+        }}
+
+        // Dedicated click listener for wishlist filters (these are outside #dealsGrid)
+        const wishlistFilters = document.getElementById('wishlistFilters');
+        if (wishlistFilters) {{
+            wishlistFilters.addEventListener('click', (e) => {{
+                const wishBtn = e.target.closest('.wishlist-filter-btn');
+                if (wishBtn && wishBtn.classList.contains('wishlist-filter-btn')) {{
+                    handleWishlistFilter(wishBtn);
+                }}
+            }});
+        }}
+
+        // Initialize wishlist state on page load - already initialized at top of script!
+        updateWishlistCount();
     </script>
 </body>
 </html>'''
