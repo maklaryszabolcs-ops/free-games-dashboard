@@ -20,12 +20,22 @@ from urllib.error import URLError, HTTPError
 # Cache duration in seconds (10 minutes)
 CACHE_DURATION = 600
 
+# Exchange rates cache duration (12 hours = 43200 seconds)
+EXCHANGE_RATES_CACHE_DURATION = 43200
+
+# Safe fallback exchange rates to USD
+DEFAULT_EXCHANGE_RATES = {
+    "EUR": 0.92,
+    "HUF": 380
+}
+
 # Global cache dictionary for rate limiting and performance
 _CACHE = {
     "free": {"data": [], "expires": 0},
     "popular": {"data": [], "expires": 0},
     "stores": {"data": {}, "expires": 0},
-    "timestamp": 0
+    "timestamp": 0,
+    "exchange_rates": {"data": None, "expires": 0, "currency": "USD"}
 }
 
 
@@ -73,8 +83,78 @@ def get_stores():
         return {}
 
 
+def fetch_exchange_rates(currency="USD"):
+    """Fetch exchange rates from er-api.com with 12-hour caching.
+
+    Args:
+        currency: The base currency (default "USD" for converting TO this currency)
+
+    Returns:
+        Dictionary mapping currency code to exchange rate relative to the base currency.
+        For example, if base is USD and we fetch EUR rates: {"EUR": 0.92, "HUF": 380}
+    """
+    try:
+        # Try to get from in-memory cache first
+        current_time = time.time()
+        cache_data = _CACHE.get("exchange_rates", {"data": None, "expires": 0, "currency": "USD"})
+
+        if cache_data.get("data") and current_time < cache_data.get("expires", 0):
+            return cache_data.get("data", {})
+
+        # Cache expired or not set, fetch fresh data
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "application/json",
+        }
+
+        # Fetch exchange rates from er-api.com
+        api_url = "https://er-api.com/symbols"
+        request = Request(api_url, headers=headers)
+        data = urlopen(request, timeout=10)
+        json_data = json.loads(data.read().decode())
+
+        if isinstance(json_data, list):
+            # API returns list of rate objects like [{"currency": "EUR", "rate": 0.92}, ...]
+            rates = {}
+            for item in json_data:
+                if isinstance(item, dict) and "currency" in item and "rate" in item:
+                    rates[item["currency"]] = float(item["rate"])
+
+            # Store with the currency we fetched for (defaults to USD)
+            _CACHE["exchange_rates"] = {
+                "data": rates,
+                "expires": time.time() + EXCHANGE_RATES_CACHE_DURATION,
+                "currency": currency
+            }
+
+            return rates
+
+        # If no valid data from API, use default fallback rates
+        print(f"Using default exchange rates for {currency}")
+        _CACHE["exchange_rates"] = {
+            "data": DEFAULT_EXCHANGE_RATES.copy(),
+            "expires": time.time() + EXCHANGE_RATES_CACHE_DURATION,
+            "currency": currency
+        }
+
+        return DEFAULT_EXCHANGE_RATES.copy()
+
+    except Exception as e:
+        print(f"Error fetching exchange rates from er-api.com: {e}")
+        # Use default fallback rates on error
+        _CACHE["exchange_rates"] = {
+            "data": DEFAULT_EXCHANGE_RATES.copy(),
+            "expires": time.time() + EXCHANGE_RATES_CACHE_DURATION,
+            "currency": currency
+        }
+
+        return DEFAULT_EXCHANGE_RATES.copy()
+
+
 def fetch_free_games_from_api():
     """Fetch free games from multiple sources with CheapShark fallback."""
+    import re
+
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept": "application/json",
@@ -99,11 +179,31 @@ def fetch_free_games_from_api():
                     game_id = str(deal.get("gameID", deal_id))
                     if deal_id and deal_id not in deal_ids:
                         deal_ids.add(deal_id)
+                        thumb_url = deal.get("thumb") if deal.get("thumb") else ""
+
+                        # Capture steamAppID from CheapShark thumb URL or Steam CDN thumbnail (Steam store only)
+                        steam_app_id = None
+                        if thumb_url:
+                            try:
+                                # Try first: CheapShark redirect page with appId= parameter
+                                match = re.search(r'appId=(\d+)', thumb_url)
+                                if match:
+                                    steam_app_id = match.group(1)
+                                else:
+                                    # Second attempt: Steam CDN thumbnail URL format
+                                    # e.g., https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1272080/...
+                                    match = re.search(r'store_item_assets/steam/apps/(\d+)/', thumb_url)
+                                    if match:
+                                        steam_app_id = match.group(1)
+                            except (ValueError, TypeError):
+                                pass
+
                         free_games.append({
                             "dealID": deal_id,
                             "gameID": game_id,
                             "title": deal.get("title", ""),
-                            "thumb": deal.get("thumb") if deal.get("thumb") else None,
+                            "thumb": thumb_url,
+                            "steamAppID": steam_app_id,
                             "storeID": str(deal.get("storeID", "1")),
                             "savings": 0,
                             "salePrice": "0.00",
@@ -165,17 +265,38 @@ def fetch_popular_deals_from_api():
                         if deal_id and deal_id not in all_deal_ids:
                             all_deal_ids.add(deal_id)
                             game_id = str(deal.get("gameID", deal.get("dealID", "")))
+                            thumb_url = deal.get("thumb") if deal.get("thumb") else ""
+
+                            # Capture steamAppID from CheapShark thumb URL or Steam CDN thumbnail (Steam store only)
+                            steam_app_id = None
+                            if thumb_url:
+                                try:
+                                    import re
+                                    # Try first: CheapShark redirect page with appId= parameter
+                                    match = re.search(r'appId=(\d+)', thumb_url)
+                                    if match:
+                                        steam_app_id = match.group(1)
+                                    else:
+                                        # Second attempt: Steam CDN thumbnail URL format
+                                        # e.g., https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/1272080/...
+                                        match = re.search(r'store_item_assets/steam/apps/(\d+)/', thumb_url)
+                                        if match:
+                                            steam_app_id = match.group(1)
+                                except (ValueError, TypeError):
+                                    pass
+
                             deals.append({
                                 "dealID": deal_id,
                                 "gameID": game_id,
                                 "title": deal.get("title", ""),
-                                "thumb": deal.get("thumb") if deal.get("thumb") else None,
+                                "thumb": thumb_url,
                                 "storeID": str(deal.get("storeID", "1")),
                                 "savings": savings,
                                 "salePrice": str(sale_price),
                                 "originalPrice": str(original_price),
                                 "url": f"https://www.cheapshark.com/redirect?dealID={deal_id}",
-                                "steamRatingCount": deal.get("steamRatingCount", "0")
+                                "steamRatingCount": deal.get("steamRatingCount", "0"),
+                                "steamAppID": steam_app_id
                             })
                 except (ValueError, TypeError):
                     # Skip deals with invalid pricing info
@@ -348,6 +469,7 @@ def get_cached_deals():
             "originalPrice": deal.get("originalPrice", ""),
             "url": deal.get("url", ""),
             "steamRatingCount": deal.get("steamRatingCount", "0"),
+            "steamAppID": deal.get("steamAppID", ""),
             "_other_store_ids": other_stores  # Internal use for building otherStores field
         })
 
@@ -439,6 +561,7 @@ def get_all_deals():
             "originalPrice": deal.get("originalPrice", ""),
             "url": deal.get("url", ""),
             "steamRatingCount": deal.get("steamRatingCount", "0"),
+            "steamAppID": deal.get("steamAppID", ""),
             "_other_store_ids": other_stores  # Internal use for building otherStores field
         })
 
@@ -591,18 +714,65 @@ def build_html(deals, local_ip):
         for deal in deals:
             deal_id = str(deal.get("dealID", ""))
             title = html_escape(deal.get("title", ""))
-            thumb_src = deal.get("thumb", "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
             store_id = str(deal.get("storeID", "1"))
             savings_val = deal.get("savings", 0) or 0
             price_str = format_price(str(deal.get("salePrice", "99.99")))
 
+            # Fetch exchange rates for currency conversion (cached, returns USD as base)
+            rates_cache = _CACHE.get("exchange_rates", {"data": None, "expires": 0, "currency": "USD"})
+            if rates_cache.get("data"):
+                rates = rates_cache["data"]
+            else:
+                # Use default fallback rates if API unavailable
+                rates = DEFAULT_EXCHANGE_RATES.copy()
+
+            # Base currency is USD, so we need to convert FROM USD TO target currency
+            # If user selects EUR (rate 0.92), multiply USD price by 0.92 to get EUR price
+            eur_rate = rates.get("EUR", DEFAULT_EXCHANGE_RATES["EUR"])
+            huf_rate = rates.get("HUF", DEFAULT_EXCHANGE_RATES["HUF"])
+
+            # Initialize thumb_url - use CheapShark's thumb field or empty string
+            thumb_url = deal.get("thumb", "")
+
+            # Capture steamAppID for HD thumbnail
+            # First check if steamAppID was already captured during API fetch (preferred)
+            steam_app_id = deal.get("steamAppID", "")
+
+            # If no steamAppID in deal object, try extracting from thumb_url as fallback
+            if not steam_app_id and store_id == "1" and thumb_url:  # Steam store with valid thumb URL
+                import re
+                try:
+                    price_float = float(deal.get("salePrice", 0))
+
+                    # Try first: CheapShark redirect page with appId= parameter
+                    match = re.search(r'appId=(\d+)', thumb_url)
+                    if match:
+                        steam_app_id = match.group(1)
+                    else:
+                        # Second attempt: Steam CDN thumbnail URL format
+                        match = re.search(r'store_item_assets/steam/apps/(\d+)/', thumb_url)
+                        if match:
+                            steam_app_id = match.group(1)
+
+                except (ValueError, TypeError):
+                    pass
+
+            # Build HD Steam header URL for thumbnails when steamAppID is available
+            # This provides high-quality header images from Steam's CDN - use correct path structure
+            if steam_app_id:
+                steam_header_src = "https://" + "https://steamstatic.com" + "/store_item_assets/steam/apps/" + str(steam_app_id) + "/header.jpg"
+            else:
+                steam_header_src = ""
+
+            # Format original price with $ prefix for USD display
             original_price_html = ""
             if deal.get("originalPrice"):
                 try:
                     orig_price = float(deal["originalPrice"])
-                    original_price_html = f'<span class="original-price">${orig_price:.2f}</span>'
+                    if orig_price > 0:
+                        original_price_html = f'<span class="original-price">${orig_price:.2f}</span>'
                 except (ValueError, TypeError):
-                    original_price_html = ""
+                    pass
 
             store_name = store_names.get(store_id, "Unknown Store")
             deal_url = html_escape(str(deal.get("url", "#")))
@@ -616,9 +786,29 @@ def build_html(deals, local_ip):
 
             savings_tag = f'<span class="deal-savings">{savings_pct}% OFF</span>' if (savings_pct and savings_pct > 0) else ""
 
+            # Determine action button text
+            if float(price_str.replace('$', '')) == 0:
+                action_button_text = "Claim Free"
+            else:
+                action_button_text = "View in Store"
+
+            # Determine which thumbnail source to use
+            # Priority: Steam HD header -> CheapShark thumb -> fallback
+            if steam_header_src:
+                img_src = steam_header_src
+            elif thumb_url:
+                img_src = thumb_url
+            else:
+                img_src = ""
+
+            # Set up img src with proper fallback - use the captured thumb_url for fallback
+            # If thumb_url contains a Steam CDN URL, we might want to use that as backup too
+
             card_html = f'''
-                <div class="deal-card" data-id="{deal_id}" data-title="{title}" data-thumb="{thumb_src or 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'}" data-store="{store_name}" data-savings="{savings_val_js}" data-price="{price_str}" data-reviews="{deal.get('steamRatingCount', '0')}">
-                    <img src="{thumb_src or 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'}" alt="" class="deal-thumb">
+                <div class="deal-card" data-id="{deal_id}" data-title="{title}" data-thumb="{thumb_url or 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'}" data-store="{store_name}" data-savings="{savings_val_js}" data-price="{price_str}" data-reviews="{deal.get('steamRatingCount', '0')}" data-usd-sale="{deal.get('salePrice', '0')}" data-usd-orig="{deal.get('originalPrice', '0')}">
+                    <div class="deal-thumb-wrapper" style="--bg-img: url('{html_escape(img_src)}')">
+                        <img src="{img_src}" alt="" class="deal-thumb" onerror="this.onerror=null;this.src='{html_escape(thumb_url)}';this.parentElement.style.setProperty('--bg-img', 'url(' + this.src + ')')">
+                    </div>
                     <div class="deal-title"><a href="{deal_url}" target="_blank" rel="noopener noreferrer">{title}</a></div>
                     <div class="deal-store">{store_name}</div>
                     <div class="deal-prices">
@@ -626,6 +816,9 @@ def build_html(deals, local_ip):
                         <span class="sale-price">{price_str}</span>
                         {savings_tag}
                     </div>
+                    <button class="action-button" data-action="{action_button_text}" onclick="handleAction('{html_escape(deal_url)}', '{html_escape(action_button_text)}')" style="margin-top: auto;">
+                        {action_button_text}
+                    </button>
                 </div>
             '''
             deal_cards_html += card_html
@@ -724,8 +917,9 @@ def build_html(deals, local_ip):
         }}
         .deals-grid {{
             display: grid;
-            grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+            grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
             gap: 20px;
+            align-items: stretch;
         }}
         .deal-card {{
             background: #2d2d44;
@@ -733,18 +927,50 @@ def build_html(deals, local_ip):
             padding: 16px;
             transition: transform 0.2s ease, box-shadow 0.2s ease;
             cursor: pointer;
+            display: flex;
+            flex-direction: column;
+            height: 100%;
+            overflow: hidden;
         }}
         .deal-card:hover {{
             transform: translateY(-4px);
             box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
         }}
-        .deal-thumb {{
+        .deal-thumb-wrapper {{
+            position: relative;
             width: 100%;
-            aspect-ratio: 1;
-            object-fit: cover;
+            height: 155px;
             border-radius: 8px;
+            overflow: hidden;
             margin-bottom: 12px;
-            background: #1a1a2e;
+            background: #141424;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }}
+
+        .deal-thumb-wrapper::before {{
+            background-image: var(--bg-img);
+            background-size: cover;
+            background-position: center;
+            filter: blur(14px) brightness(0.45);
+            transform: scale(1.15);
+            position: absolute;
+            inset: 0;
+            content: '';
+            z-index: 0;
+        }}
+
+        .deal-thumb {{
+            position: relative;
+            z-index: 1;
+            max-width: 100%;
+            max-height: 100%;
+            width: auto;
+            height: auto;
+            object-fit: contain;
+            border-radius: 4px;
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
         }}
         .deal-title {{
             font-size: 1.1rem;
@@ -801,6 +1027,38 @@ def build_html(deals, local_ip):
             padding: 60px 20px;
             color: #888;
         }}
+        .action-button {{
+            width: 100%;
+            padding: 10px;
+            margin-top: auto;
+            border: none;
+            border-radius: 6px;
+            cursor: pointer;
+            font-size: 0.95rem;
+            font-weight: 600;
+            transition: background-color 0.2s ease, transform 0.1s ease;
+        }}
+        .action-button:hover {{
+            transform: scale(1.02);
+        }}
+        .currency-switcher {{
+            margin-top: 12px;
+            display: inline-flex;
+            align-items: center;
+        }}
+        .currency-switcher select {{
+            padding: 6px 12px;
+            border-radius: 6px;
+            border: 1px solid #4a4a7a;
+            background: #1e1e3f;
+            color: #fff;
+            font-size: 0.9rem;
+            cursor: pointer;
+        }}
+        .currency-switcher select option {{
+            background: #1e1e3f;
+            color: #fff;
+        }}
     </style>
 </head>
 <body>
@@ -808,6 +1066,13 @@ def build_html(deals, local_ip):
         <header>
             <h1>PC Game Deals &amp; Freebies</h1>
             <p>Your daily source for the best PC game deals across Steam, GOG, and Epic Games Store</p>
+            <div class="currency-switcher">
+                <select id="currencySwitch">
+                    <option value="USD" selected>$ USD</option>
+                    <option value="EUR">€ EUR</option>
+                    <option value="HUF">Ft HUF</option>
+                </select>
+            </div>
         </header>
 
         {free_games_banner}
@@ -937,6 +1202,68 @@ def build_html(deals, local_ip):
                 }});
             }});
         }});
+
+        // Currency switcher elements
+        const currencySwitch = document.getElementById('currencySwitch');
+        let selectedCurrency = 'USD';
+
+        // Initialize currency from localStorage
+        const savedCurrency = localStorage.getItem('selectedCurrency') || 'USD';
+        if (savedCurrency) {{
+            selectedCurrency = savedCurrency;
+            updateAllPrices(savedCurrency);
+        }}
+
+        function handleAction(url, actionText) {{
+            window.open(url, '_blank');
+        }}
+
+        // Currency switch functionality
+        currencySwitch.addEventListener('change', (e) => {{
+            selectedCurrency = e.target.value;
+            localStorage.setItem('selectedCurrency', selectedCurrency);
+            updateAllPrices(selectedCurrency);
+        }});
+
+        function updateAllPrices(currency) {{
+            cards.forEach(card => {{
+                // Get the sale price USD value from data attribute
+                const usdSaleMatch = card.dataset.usdSale.match(/\\$?([\\d.,]+)/);
+                const usdOrigMatch = card.dataset.usdOrig.match(/\\$?([\\d.,]+)/);
+
+                if (usdSaleMatch) {{
+                    let usdPrice = parseFloat(usdSaleMatch[1].replace(',', ''));
+                    const eurRate = 0.92;
+                    const hufRate = 385; // Updated HUF rate for more accuracy
+
+                    // Update sale price element
+                    if (currency === 'USD') {{
+                        card.querySelector('.sale-price').textContent = "\\$" + Math.round(usdPrice * 100) / 100;
+                    }} else if (currency === 'EUR') {{
+                        const eurPrice = Math.round((usdPrice * eurRate) * 100) / 100;
+                        card.querySelector('.sale-price').textContent = "€" + eurPrice;
+                    }} else if (currency === 'HUF') {{
+                        const hufPrice = Math.round(usdPrice * hufRate);
+                        card.querySelector('.sale-price').textContent = hufPrice.toLocaleString('en-US') + " Ft";
+                    }}
+
+                    // Update original price element if it exists and has USD value
+                    const originalPriceEl = card.querySelector('.original-price');
+                    if (originalPriceEl && usdOrigMatch) {{
+                        let usdOrigPrice = parseFloat(usdOrigMatch[1].replace(',', ''));
+                        if (currency === 'USD') {{
+                            originalPriceEl.textContent = "\\$" + Math.round(usdOrigPrice * 100) / 100;
+                        }} else if (currency === 'EUR') {{
+                            const eurOrigPrice = Math.round((usdOrigPrice * eurRate) * 100) / 100;
+                            originalPriceEl.textContent = "€" + eurOrigPrice;
+                        }} else if (currency === 'HUF') {{
+                            const hufOrigPrice = Math.round(usdOrigPrice * hufRate);
+                            originalPriceEl.textContent = hufOrigPrice.toLocaleString('en-US') + " Ft";
+                        }}
+                    }}
+                }}
+            }});
+        }}
     </script>
 </body>
 </html>'''
