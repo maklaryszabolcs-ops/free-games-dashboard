@@ -96,13 +96,15 @@ def fetch_free_games_from_api():
                 sale_price = float(deal.get("salePrice", "999.99"))
                 if sale_price == 0 or str(sale_price).lower() in ["0.00", "0", "free"]:
                     deal_id = str(deal.get("dealID", ""))
+                    game_id = str(deal.get("gameID", deal_id))
                     if deal_id and deal_id not in deal_ids:
                         deal_ids.add(deal_id)
                         free_games.append({
                             "dealID": deal_id,
+                            "gameID": game_id,
                             "title": deal.get("title", ""),
                             "thumb": deal.get("thumb") if deal.get("thumb") else None,
-                            "storeID": deal.get("storeID", "1"),
+                            "storeID": str(deal.get("storeID", "1")),
                             "savings": 0,
                             "salePrice": "0.00",
                             "originalPrice": deal.get("normalPrice", "0.00"),
@@ -162,8 +164,10 @@ def fetch_popular_deals_from_api():
                         # Use all_deal_ids for deduplication across pages
                         if deal_id and deal_id not in all_deal_ids:
                             all_deal_ids.add(deal_id)
+                            game_id = str(deal.get("gameID", deal.get("dealID", "")))
                             deals.append({
                                 "dealID": deal_id,
+                                "gameID": game_id,
                                 "title": deal.get("title", ""),
                                 "thumb": deal.get("thumb") if deal.get("thumb") else None,
                                 "storeID": str(deal.get("storeID", "1")),
@@ -248,6 +252,26 @@ def get_cached_popular_deals():
         return popular_deals
 
 
+def _get_game_identifier(deal):
+    """Get the primary game identifier from a deal, falling back to lowercase title if gameID is missing.
+
+    Args:
+        deal: A deal dictionary that may contain "gameID" or "title"
+
+    Returns:
+        A string identifier for deduplication (gameID if available, otherwise lowercase title with normalized whitespace)
+    """
+    game_id = deal.get("gameID", "").strip()
+    if game_id:
+        return game_id.lower().strip()
+
+    # Fallback: use normalized lowercase title
+    title = deal.get("title", "")
+    # Normalize whitespace and convert to lowercase for deduplication
+    normalized_title = " ".join(title.lower().split())
+    return normalized_title
+
+
 def get_cached_deals():
     """Get all cached deals combined."""
     free_games = get_cached_free_games()
@@ -256,14 +280,82 @@ def get_cached_deals():
     # Combine all deals
     all_deals = free_games + popular_deals
 
-    # Deduplicate by dealID (keep the first occurrence)
-    seen_ids = set()
-    unique_deals = []
+    # Track best deal per game (lowest price, with store info for others)
+    best_deal_map = {}  # game_identifier -> (deal, other_stores_list)
+
     for deal in all_deals:
-        deal_id = deal.get("dealID", "")
-        if deal_id and deal_id not in seen_ids:
-            seen_ids.add(deal_id)
-            unique_deals.append(deal)
+        game_id = _get_game_identifier(deal)
+        if not game_id:
+            continue
+
+        # Get existing deal and other stores for this game
+        if game_id in best_deal_map:
+            other_stores, current_best_deal = best_deal_map[game_id]
+        else:
+            other_stores = []
+            current_best_deal = None
+
+        # Determine if this deal should replace the current best
+        should_replace = False
+
+        if current_best_deal is None:
+            # First deal for this game
+            should_replace = True
+        else:
+            # Compare prices - keep the lowest salePrice
+            try:
+                current_price = float(deal.get("salePrice", "999.99"))
+                best_price = float(current_best_deal.get("salePrice", "999.99"))
+
+                if current_price < best_price:
+                    # Lower price, definitely replace
+                    should_replace = True
+                elif current_price == best_price:
+                    # Same price - prefer higher savings
+                    current_savings = deal.get("savings", 0)
+                    best_savings = current_best_deal.get("savings", 0)
+                    if current_savings > best_savings:
+                        should_replace = True
+                else:
+                    should_replace = False
+            except (ValueError, TypeError):
+                # If price comparison fails, keep current best
+                should_replace = False
+
+        if should_replace:
+            # Add current store to other_stores list (excluding itself)
+            new_other_stores = list(other_stores)
+            current_store_id = deal.get("storeID")
+            # Only compare store IDs if there's an existing best deal
+            current_best_store = current_best_deal.get("storeID") if current_best_deal else None
+            if current_store_id and current_store_id != current_best_store:
+                if get_store_name(current_store_id) not in [get_store_name(s) for s in new_other_stores]:
+                    new_other_stores.append(current_store_id)
+
+            best_deal_map[game_id] = (new_other_stores, deal)
+
+    # Build unique deals list from the map
+    unique_deals = []
+    for game_id, (other_stores, deal) in best_deal_map.items():
+        unique_deals.append({
+            "dealID": deal.get("dealID", ""),
+            "gameID": deal.get("gameID", game_id),
+            "title": deal.get("title", ""),
+            "thumb": deal.get("thumb"),
+            "storeID": deal.get("storeID", "1"),
+            "savings": deal.get("savings", 0),
+            "salePrice": deal.get("salePrice", "0.00"),
+            "originalPrice": deal.get("originalPrice", ""),
+            "url": deal.get("url", ""),
+            "steamRatingCount": deal.get("steamRatingCount", "0"),
+            "_other_store_ids": other_stores  # Internal use for building otherStores field
+        })
+
+    # Build store name list from IDs
+    for deal in unique_deals:
+        deal["_other_store_names"] = [
+            get_store_name(sid) for sid in deal.pop("_other_store_ids", [])
+        ]
 
     return unique_deals
 
@@ -279,14 +371,82 @@ def get_all_deals():
     # Combine all deals
     all_deals = free_games + popular_deals
 
-    # Deduplicate by dealID (keep the first occurrence)
-    seen_ids = set()
-    unique_deals = []
+    # Track best deal per game (lowest price, with store info for others)
+    best_deal_map = {}  # game_identifier -> (deal, other_stores_list)
+
     for deal in all_deals:
-        deal_id = deal.get("dealID", "")
-        if deal_id and deal_id not in seen_ids:
-            seen_ids.add(deal_id)
-            unique_deals.append(deal)
+        game_id = _get_game_identifier(deal)
+        if not game_id:
+            continue
+
+        # Get existing deal and other stores for this game
+        if game_id in best_deal_map:
+            other_stores, current_best_deal = best_deal_map[game_id]
+        else:
+            other_stores = []
+            current_best_deal = None
+
+        # Determine if this deal should replace the current best
+        should_replace = False
+
+        if current_best_deal is None:
+            # First deal for this game
+            should_replace = True
+        else:
+            # Compare prices - keep the lowest salePrice
+            try:
+                current_price = float(deal.get("salePrice", "999.99"))
+                best_price = float(current_best_deal.get("salePrice", "999.99"))
+
+                if current_price < best_price:
+                    # Lower price, definitely replace
+                    should_replace = True
+                elif current_price == best_price:
+                    # Same price - prefer higher savings
+                    current_savings = deal.get("savings", 0)
+                    best_savings = current_best_deal.get("savings", 0)
+                    if current_savings > best_savings:
+                        should_replace = True
+                else:
+                    should_replace = False
+            except (ValueError, TypeError):
+                # If price comparison fails, keep current best
+                should_replace = False
+
+        if should_replace:
+            # Add current store to other_stores list (excluding itself)
+            new_other_stores = list(other_stores)
+            current_store_id = deal.get("storeID")
+            # Only compare store IDs if there's an existing best deal
+            current_best_store = current_best_deal.get("storeID") if current_best_deal else None
+            if current_store_id and current_store_id != current_best_store:
+                if get_store_name(current_store_id) not in [get_store_name(s) for s in new_other_stores]:
+                    new_other_stores.append(current_store_id)
+
+            best_deal_map[game_id] = (new_other_stores, deal)
+
+    # Build unique deals list from the map
+    unique_deals = []
+    for game_id, (other_stores, deal) in best_deal_map.items():
+        unique_deals.append({
+            "dealID": deal.get("dealID", ""),
+            "gameID": deal.get("gameID", game_id),
+            "title": deal.get("title", ""),
+            "thumb": deal.get("thumb"),
+            "storeID": deal.get("storeID", "1"),
+            "savings": deal.get("savings", 0),
+            "salePrice": deal.get("salePrice", "0.00"),
+            "originalPrice": deal.get("originalPrice", ""),
+            "url": deal.get("url", ""),
+            "steamRatingCount": deal.get("steamRatingCount", "0"),
+            "_other_store_ids": other_stores  # Internal use for building otherStores field
+        })
+
+    # Build store name list from IDs
+    for deal in unique_deals:
+        deal["_other_store_names"] = [
+            get_store_name(sid) for sid in deal.pop("_other_store_ids", [])
+        ]
 
     return unique_deals
 
