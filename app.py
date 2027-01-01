@@ -24,8 +24,53 @@ CACHE_DURATION = 600
 _CACHE = {
     "free": {"data": [], "expires": 0},
     "popular": {"data": [], "expires": 0},
+    "stores": {"data": {}, "expires": 0},
     "timestamp": 0
 }
+
+
+def get_stores():
+    """Fetch all active stores from CheapShark API with caching.
+
+    Returns:
+        Dictionary mapping storeID (string) to storeName for active stores only.
+    """
+    try:
+        # Try to get from in-memory cache first
+        current_time = time.time()
+        cache_data = _CACHE.get("stores", {"data": {}, "expires": 0})
+
+        if current_time < cache_data.get("expires", 0):
+            return cache_data.get("data", {})
+
+        # Cache expired or not set, fetch fresh data
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "Accept": "application/json",
+            "Referer": "https://www.cheapshark.com/"
+        }
+
+        api_url = "https://www.cheapshark.com/api/1.0/stores"
+        request = Request(api_url, headers=headers)
+        data = urlopen(request, timeout=10)
+        json_data = json.loads(data.read().decode())
+
+        stores = {}
+        for store in json_data:
+            if store.get("isActive", 0) == 1:
+                stores[str(store.get("storeID", ""))] = store.get("storeName", "Unknown")
+
+        # Update cache
+        _CACHE["stores"] = {
+            "data": stores,
+            "expires": time.time() + CACHE_DURATION
+        }
+
+        return stores
+
+    except Exception as e:
+        print(f"Error fetching stores from CheapShark API: {e}")
+        return {}
 
 
 def fetch_free_games_from_api():
@@ -41,7 +86,7 @@ def fetch_free_games_from_api():
 
     # Try CheapShark API first (may be rate-limited or blocked)
     try:
-        api_url = "https://www.cheapshark.com/api/1.0/deals?storeID=1,7,25&upperPrice=0&pageSize=60"
+        api_url = "https://www.cheapshark.com/api/1.0/deals?upperPrice=0&pageSize=60"
         request = Request(api_url, headers=headers)
         data = urlopen(request, timeout=10)
         json_data = json.loads(data.read().decode())
@@ -78,7 +123,10 @@ def fetch_free_games_from_api():
 
 
 def fetch_popular_deals_from_api():
-    """Fetch popular deals from CheapShark with sortBy=Reviews sorting."""
+    """Fetch popular deals from CheapShark with sortBy=Reviews sorting.
+
+    Fetches multiple pages (0, 1, 2) to get up to 180 games, deduplicating by dealID.
+    """
     headers = {
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept": "application/json",
@@ -86,41 +134,48 @@ def fetch_popular_deals_from_api():
     }
 
     try:
-        url = "https://www.cheapshark.com/api/1.0/deals?storeID=1,7,25&onSale=1&sortBy=Reviews&pageSize=60"
-
-        request = Request(url, headers=headers)
-        data = urlopen(request, timeout=10)
-        json_data = json.loads(data.read().decode())
-
         deals = []
-        deal_ids = set()
+        all_deal_ids = set()
 
-        for deal in json_data:
-            # Only include deals that are actually discounted (not free games)
+        # Fetch multiple pages (0, 1, 2) with pageSize=60 for up to 180 games
+        for page_num in range(3):  # pages 0, 1, 2
+            url = f"https://www.cheapshark.com/api/1.0/deals?onSale=1&sortBy=Reviews&pageSize=60&pageNumber={page_num}"
+
+            request = Request(url, headers=headers)
             try:
-                sale_price = float(deal.get("salePrice", "99.99"))
-                original_price = float(deal.get("normalPrice", "99.99")) if deal.get("normalPrice") else 0
-
-                # Only include deals that are discounted (not free games)
-                if sale_price > 0 and original_price > 0:
-                    savings = int((original_price - sale_price) / original_price * 100) if original_price > 0 else 0
-                    deal_id = str(deal.get("dealID", ""))
-                    if deal_id and deal_id not in deal_ids:
-                        deal_ids.add(deal_id)
-                        deals.append({
-                            "dealID": deal_id,
-                            "title": deal.get("title", ""),
-                            "thumb": deal.get("thumb") if deal.get("thumb") else None,
-                            "storeID": str(deal.get("storeID", "1")),
-                            "savings": savings,
-                            "salePrice": str(sale_price),
-                            "originalPrice": str(original_price),
-                            "url": f"https://www.cheapshark.com/redirect?dealID={deal_id}",
-                            "steamRatingCount": deal.get("steamRatingCount", "0")
-                        })
-            except (ValueError, TypeError):
-                # Skip deals with invalid pricing info
+                data = urlopen(request, timeout=10)
+                json_data = json.loads(data.read().decode())
+            except (URLError, HTTPError) as e:
+                print(f"Page {page_num} failed: {e}, continuing with cached or empty data")
                 continue
+
+            for deal in json_data:
+                try:
+                    # Only include deals that are actually discounted (not free games)
+                    sale_price = float(deal.get("salePrice", "99.99"))
+                    original_price = float(deal.get("normalPrice", "99.99")) if deal.get("normalPrice") else 0
+
+                    # Only include deals that are discounted (not free games)
+                    if sale_price > 0 and original_price > 0:
+                        savings = int((original_price - sale_price) / original_price * 100) if original_price > 0 else 0
+                        deal_id = str(deal.get("dealID", ""))
+                        # Use all_deal_ids for deduplication across pages
+                        if deal_id and deal_id not in all_deal_ids:
+                            all_deal_ids.add(deal_id)
+                            deals.append({
+                                "dealID": deal_id,
+                                "title": deal.get("title", ""),
+                                "thumb": deal.get("thumb") if deal.get("thumb") else None,
+                                "storeID": str(deal.get("storeID", "1")),
+                                "savings": savings,
+                                "salePrice": str(sale_price),
+                                "originalPrice": str(original_price),
+                                "url": f"https://www.cheapshark.com/redirect?dealID={deal_id}",
+                                "steamRatingCount": deal.get("steamRatingCount", "0")
+                            })
+                except (ValueError, TypeError):
+                    # Skip deals with invalid pricing info
+                    continue
 
         return deals
 
@@ -236,14 +291,36 @@ def get_all_deals():
     return unique_deals
 
 
-def get_store_name(store_id):
-    """Get human-readable store name from store ID."""
-    store_names = {
+def get_store_name(store_id, stores_cache=None):
+    """Get human-readable store name from store ID.
+
+    Args:
+        store_id: The store ID string (e.g., "1", "7", "25")
+        stores_cache: Optional cached stores dictionary from get_stores()
+
+    Returns:
+        Human-readable store name or original ID if not found.
+    """
+    # Use passed cache if provided, otherwise use global cache
+    stores = stores_cache if stores_cache is not None else _CACHE.get("stores", {"data": {}, "expires": 0})
+    stores_data = stores.get("data", {})
+
+    # Try to get from dynamic cache first, then fall back to hardcoded mapping
+    store_name = stores_data.get(str(store_id))
+
+    # Default mappings for known stores (fallback when API unavailable or data missing)
+    default_mappings = {
         "1": "Steam",
         "7": "GOG",
         "25": "Epic Games Store"
     }
-    return store_names.get(str(store_id), f"Store {store_id}")
+
+    # For unknown stores, prepend "Store " prefix to the ID
+    if store_name:
+        return store_name
+    if str(store_id) in default_mappings:
+        return default_mappings[str(store_id)]
+    return f"Store {store_id}"
 
 
 def sort_deals(deals, sort_by="Popular"):
@@ -328,8 +405,22 @@ def build_html(deals, local_ip):
     # Count free games for the banner
     free_games_count = len([d for d in deals if float(d.get('salePrice', 999)) == 0])
 
-    # Get store names mapping for JavaScript side
-    store_names = {"1": "Steam", "7": "GOG", "25": "Epic Games Store"}
+    # Get dynamic store names mapping from cache
+    stores_cache = get_stores()
+    store_names = {store_id: store_name for store_id, store_name in stores_cache.items()}
+
+    # Count deals per store for filter buttons
+    store_counts = {}
+    for deal in deals:
+        store_id = str(deal.get("storeID", ""))
+        store_name = store_names.get(store_id, "Unknown Store")
+        store_counts[store_name] = store_counts.get(store_name, 0) + 1
+
+    # Build store filter buttons HTML (sorted alphabetically)
+    store_filter_buttons_html = ""
+    for store_name in sorted(store_counts.keys()):
+        count = store_counts[store_name]
+        store_filter_buttons_html += f'            <button class="store-filter-btn" data-store="{html_escape(store_name)}" onclick="filterByStore(\'{html_escape(store_name)}\')">\n                {html_escape(store_name)} ({count})\n            </button>\n'
 
     # Build deal cards HTML directly (no Jinja)
     deal_cards_html = ""
@@ -570,6 +661,15 @@ def build_html(deals, local_ip):
             </select>
         </div>
 
+        <!-- Store Filter Buttons -->
+        <div class="store-filters" id="storeFilters">
+            <span class="filter-label">Store:</span>
+            <button class="store-filter-btn active" data-store="All" onclick="filterByStore('All')">
+                All Stores
+            </button>
+            {store_filter_buttons_html}
+        </div>
+
         <div id="dealsGrid" class="deals-grid">
             {deal_cards_html}
         </div>
@@ -583,19 +683,33 @@ def build_html(deals, local_ip):
         // Get all deal cards
         const cards = Array.from(document.querySelectorAll('.deal-card'));
 
+        // Track current filter state
+        let currentStoreFilter = 'All';
+
         // Update and render filtered/sorted cards
         function updateCards() {{
             const searchQuery = document.getElementById('searchInput').value.toLowerCase();
             const sortValue = document.getElementById('sortSelect').value;
+            const storeFilterBtns = document.querySelectorAll('.store-filter-btn');
+
+            // Get current store filter from active button
+            currentStoreFilter = 'All';
+            storeFilterBtns.forEach(btn => {{
+                if (btn.classList.contains('active')) {{
+                    currentStoreFilter = btn.getAttribute('data-store');
+                }}
+            }});
+
             const grid = document.getElementById('dealsGrid');
 
             // First, show all cards by resetting display styles
             cards.forEach(card => card.style.display = '');
 
-            // Filter cards by search query
+            // Filter cards by search query AND store filter
             const filteredCards = cards.filter(card => {{
                 const title = card.getAttribute('data-title') || '';
-                return title.toLowerCase().includes(searchQuery);
+                const store = card.getAttribute('data-store');
+                return title.toLowerCase().includes(searchQuery) && (currentStoreFilter === 'All' || store === currentStoreFilter);
             }});
 
             // Clear grid to ensure DOM order updates correctly
@@ -627,6 +741,22 @@ def build_html(deals, local_ip):
             filteredCards.forEach(card => grid.appendChild(card));
         }}
 
+        // Handle store filter button clicks
+        function filterByStore(storeName) {{
+            const storeFilterBtns = document.querySelectorAll('.store-filter-btn');
+
+            // Update active button state
+            storeFilterBtns.forEach(btn => {{
+                btn.classList.remove('active');
+                if (btn.getAttribute('data-store') === storeName) {{
+                    btn.classList.add('active');
+                }}
+            }});
+
+            // Update current filter and re-render
+            updateCards();
+        }}
+
         // Initial render on page load
         updateCards();
 
@@ -635,6 +765,18 @@ def build_html(deals, local_ip):
 
         // Add input listener for immediate filtering as user types
         document.getElementById('searchInput').addEventListener('input', updateCards);
+
+        // Attach click handlers to store filter buttons
+        document.addEventListener('DOMContentLoaded', () => {{
+            const filterBtns = document.querySelectorAll('.store-filter-btn');
+            filterBtns.forEach(btn => {{
+                btn.addEventListener('click', (e) => {{
+                    e.preventDefault(); // Prevent default button behavior
+                    const storeName = btn.getAttribute('data-store');
+                    filterByStore(storeName);
+                }});
+            }});
+        }});
     </script>
 </body>
 </html>'''
