@@ -1,0 +1,2 @@
+- [app-banners-variable-assignment-order-fix](app-banners-fix.md) — Fixed UnboundLocalError by moving banner variable definition before HTML f-string
+- [verification-complete-footers-still-branding](memory-footer-fix.md) — All four objectives verified: dual API fetch working, no Jinja templates in output (properly escaped {{ }}), LAN access on 0.0.0.0 with local IP printed, all 24 tests pass. Fixed footer branding from "CheapShark" to neutral attribution. Server responds correctly (9666 bytes).

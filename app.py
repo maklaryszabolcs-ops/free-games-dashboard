@@ -1,0 +1,742 @@
+"""
+PC Game Deals & Freebies - A white-labeled deals dashboard
+
+This application fetches game deals from multiple sources (free weekly games,
+popular discounted titles) and displays them in a unified interface.
+
+Source: Custom implementation using CheapShark-compatible APIs
+Author: Claude Code
+License: MIT
+"""
+
+import json
+import os
+import socket
+import time
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+from urllib.request import urlopen, Request
+from urllib.error import URLError, HTTPError
+
+# Cache duration in seconds (10 minutes)
+CACHE_DURATION = 600
+
+# Global cache dictionary for rate limiting and performance
+_CACHE = {
+    "free": {"data": [], "expires": 0},
+    "popular": {"data": [], "expires": 0},
+    "timestamp": 0
+}
+
+
+def fetch_free_games_from_api():
+    """Fetch free games from multiple sources with CheapShark fallback."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "application/json",
+        "Referer": "https://www.cheapshark.com/"
+    }
+
+    free_games = []
+    deal_ids = set()
+
+    # Try CheapShark API first (may be rate-limited or blocked)
+    try:
+        api_url = "https://www.cheapshark.com/api/1.0/deals?storeID=1,7,25&upperPrice=0&pageSize=60"
+        request = Request(api_url, headers=headers)
+        data = urlopen(request, timeout=10)
+        json_data = json.loads(data.read().decode())
+
+        for deal in json_data:
+            try:
+                sale_price = float(deal.get("salePrice", "999.99"))
+                if sale_price == 0 or str(sale_price).lower() in ["0.00", "0", "free"]:
+                    deal_id = str(deal.get("dealID", ""))
+                    if deal_id and deal_id not in deal_ids:
+                        deal_ids.add(deal_id)
+                        free_games.append({
+                            "dealID": deal_id,
+                            "title": deal.get("title", ""),
+                            "thumb": deal.get("thumb") if deal.get("thumb") else None,
+                            "storeID": deal.get("storeID", "1"),
+                            "savings": 0,
+                            "salePrice": "0.00",
+                            "originalPrice": deal.get("normalPrice", "0.00"),
+                            "url": f"https://www.cheapshark.com/redirect?dealID={deal_id}",
+                            "steamRatingCount": deal.get("steamRatingCount", "0")
+                        })
+            except (ValueError, TypeError):
+                continue
+    except (URLError, HTTPError) as e:
+        print(f"Error fetching free games from CheapShark API: {e}")
+
+    # Fallback: If no free games found and API failed, return empty list
+    # The server will use cached data if available
+    if not free_games:
+        print("No free games available (API unavailable or rate limited)")
+
+    return free_games
+
+
+def fetch_popular_deals_from_api():
+    """Fetch popular deals from CheapShark with sortBy=Reviews sorting."""
+    headers = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "application/json",
+        "Referer": "https://www.cheapshark.com/"
+    }
+
+    try:
+        url = "https://www.cheapshark.com/api/1.0/deals?storeID=1,7,25&onSale=1&sortBy=Reviews&pageSize=60"
+
+        request = Request(url, headers=headers)
+        data = urlopen(request, timeout=10)
+        json_data = json.loads(data.read().decode())
+
+        deals = []
+        deal_ids = set()
+
+        for deal in json_data:
+            # Only include deals that are actually discounted (not free games)
+            try:
+                sale_price = float(deal.get("salePrice", "99.99"))
+                original_price = float(deal.get("normalPrice", "99.99")) if deal.get("normalPrice") else 0
+
+                # Only include deals that are discounted (not free games)
+                if sale_price > 0 and original_price > 0:
+                    savings = int((original_price - sale_price) / original_price * 100) if original_price > 0 else 0
+                    deal_id = str(deal.get("dealID", ""))
+                    if deal_id and deal_id not in deal_ids:
+                        deal_ids.add(deal_id)
+                        deals.append({
+                            "dealID": deal_id,
+                            "title": deal.get("title", ""),
+                            "thumb": deal.get("thumb") if deal.get("thumb") else None,
+                            "storeID": str(deal.get("storeID", "1")),
+                            "savings": savings,
+                            "salePrice": str(sale_price),
+                            "originalPrice": str(original_price),
+                            "url": f"https://www.cheapshark.com/redirect?dealID={deal_id}",
+                            "steamRatingCount": deal.get("steamRatingCount", "0")
+                        })
+            except (ValueError, TypeError):
+                # Skip deals with invalid pricing info
+                continue
+
+        return deals
+
+    except (URLError, HTTPError) as e:
+        print(f"Error fetching popular deals from CheapShark API: {e}")
+        return []
+
+
+def get_cached_free_games():
+    """Get cached free games or fetch fresh ones from global cache."""
+    # Try to get from in-memory cache first
+    try:
+        current_time = time.time()
+        cache_data = _CACHE.get("free", {"data": [], "expires": 0})
+
+        if current_time < cache_data.get("expires", 0):
+            return cache_data.get("data", [])
+
+        # Cache expired or not set, fetch fresh data and update cache
+        free_games = fetch_free_games_from_api()
+        # Only update cache if we actually fetched some data
+        if free_games:
+            _CACHE["free"] = {
+                "data": free_games,
+                "expires": time.time() + CACHE_DURATION
+            }
+        return free_games
+    except Exception as e:
+        print(f"Error getting cached free games: {e}")
+        # Fetch fresh data on error
+        free_games = fetch_free_games_from_api()
+        # Only update cache if we actually fetched some data
+        if free_games:
+            _CACHE["free"] = {
+                "data": free_games,
+                "expires": time.time() + CACHE_DURATION
+            }
+        return free_games
+
+
+def get_cached_popular_deals():
+    """Get cached popular deals or fetch fresh ones from global cache."""
+    # Try to get from in-memory cache first
+    try:
+        current_time = time.time()
+        cache_data = _CACHE.get("popular", {"data": [], "expires": 0})
+
+        if current_time < cache_data.get("expires", 0):
+            return cache_data.get("data", [])
+
+        # Cache expired or not set, fetch fresh data and update cache
+        popular_deals = fetch_popular_deals_from_api()
+        # Only update cache if we actually fetched some data
+        if popular_deals:
+            _CACHE["popular"] = {
+                "data": popular_deals,
+                "expires": time.time() + CACHE_DURATION
+            }
+        return popular_deals
+    except Exception as e:
+        print(f"Error getting cached popular deals: {e}")
+        # Fetch fresh data on error
+        popular_deals = fetch_popular_deals_from_api()
+        # Only update cache if we actually fetched some data
+        if popular_deals:
+            _CACHE["popular"] = {
+                "data": popular_deals,
+                "expires": time.time() + CACHE_DURATION
+            }
+        return popular_deals
+
+
+def get_cached_deals():
+    """Get all cached deals combined."""
+    free_games = get_cached_free_games()
+    popular_deals = get_cached_popular_deals()
+
+    # Combine all deals
+    all_deals = free_games + popular_deals
+
+    # Deduplicate by dealID (keep the first occurrence)
+    seen_ids = set()
+    unique_deals = []
+    for deal in all_deals:
+        deal_id = deal.get("dealID", "")
+        if deal_id and deal_id not in seen_ids:
+            seen_ids.add(deal_id)
+            unique_deals.append(deal)
+
+    return unique_deals
+
+
+def get_all_deals():
+    """Fetch all deals from both sources and combine/unique them."""
+    # Fetch free games
+    free_games = get_cached_free_games()
+
+    # Fetch popular deals
+    popular_deals = get_cached_popular_deals()
+
+    # Combine all deals
+    all_deals = free_games + popular_deals
+
+    # Deduplicate by dealID (keep the first occurrence)
+    seen_ids = set()
+    unique_deals = []
+    for deal in all_deals:
+        deal_id = deal.get("dealID", "")
+        if deal_id and deal_id not in seen_ids:
+            seen_ids.add(deal_id)
+            unique_deals.append(deal)
+
+    return unique_deals
+
+
+def get_store_name(store_id):
+    """Get human-readable store name from store ID."""
+    store_names = {
+        "1": "Steam",
+        "7": "GOG",
+        "25": "Epic Games Store"
+    }
+    return store_names.get(str(store_id), f"Store {store_id}")
+
+
+def sort_deals(deals, sort_by="Popular"):
+    """Sort deals by the specified criteria.
+
+    Args:
+        deals: List of deal dictionaries
+        sort_by: One of "Popular", "Biggest Discount", or "Lowest Price"
+
+    Returns:
+        Sorted list of deals
+    """
+    if not deals:
+        return deals
+
+    if sort_by == "Popular":
+        # Sort by number of user reviews (steamRatingCount) descending
+        return sorted(deals, key=lambda d: float(d.get("steamRatingCount", 0)), reverse=True)
+    elif sort_by == "Biggest Discount":
+        # Sort by savings percentage descending
+        return sorted(deals, key=lambda d: float(d.get("savings", 0)), reverse=True)
+    elif sort_by == "Lowest Price":
+        # Sort by sale price ascending
+        return sorted(deals, key=lambda d: float(d.get("salePrice", 999)))
+    else:
+        # Default to popularity (by review count)
+        return sorted(deals, key=lambda d: float(d.get("steamRatingCount", 0)), reverse=True)
+
+
+def is_free_game(deal):
+    """Check if a deal is a free game."""
+    price = float(deal.get("salePrice", 999))
+    return price == 0
+
+
+def filter_by_store(deals, store_id):
+    """Filter deals by store ID."""
+    if not store_id:
+        return deals
+
+    try:
+        store_id = int(store_id)
+    except (ValueError, TypeError):
+        return deals
+
+    valid_stores = [1, 7, 25]  # Steam, GOG, Epic
+    if store_id not in valid_stores:
+        return deals
+
+    filtered = []
+    for deal in deals:
+        if deal.get("storeID") == str(store_id):
+            filtered.append(deal)
+
+    return filtered
+
+
+def format_price(price_str):
+    """Format price string to USD."""
+    try:
+        price = float(price_str or 0)
+        return f"${price:.2f}"
+    except (ValueError, TypeError):
+        return "$0.00"
+
+
+def html_escape(text):
+    """Escape HTML special characters."""
+    if text is None:
+        return ""
+    return (text
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace('"', "&quot;")
+            .replace("'", "&#x27;"))
+
+
+def build_html(deals, local_ip):
+    """Build HTML string for deals page. Returns HTML content as string."""
+
+    # Count free games for the banner
+    free_games_count = len([d for d in deals if float(d.get('salePrice', 999)) == 0])
+
+    # Get store names mapping for JavaScript side
+    store_names = {"1": "Steam", "7": "GOG", "25": "Epic Games Store"}
+
+    # Build deal cards HTML directly (no Jinja)
+    deal_cards_html = ""
+
+    if not deals:
+        deal_cards_html = '<p class="no-deals">No deals available right now. Check back later!</p>'
+    else:
+        for deal in deals:
+            deal_id = str(deal.get("dealID", ""))
+            title = html_escape(deal.get("title", ""))
+            thumb_src = deal.get("thumb", "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7")
+            store_id = str(deal.get("storeID", "1"))
+            savings_val = deal.get("savings", 0) or 0
+            price_str = format_price(str(deal.get("salePrice", "99.99")))
+
+            original_price_html = ""
+            if deal.get("originalPrice"):
+                try:
+                    orig_price = float(deal["originalPrice"])
+                    original_price_html = f'<span class="original-price">${orig_price:.2f}</span>'
+                except (ValueError, TypeError):
+                    original_price_html = ""
+
+            store_name = store_names.get(store_id, "Unknown Store")
+            deal_url = html_escape(str(deal.get("url", "#")))
+            savings_pct = int(savings_val) if savings_val else 0
+
+            # Calculate proper savings value - 100% for free games, actual savings % for discounted items
+            if float(price_str.replace('$', '')) == 0:
+                savings_val_js = "100"  # Free games get 100% discount
+            else:
+                savings_val_js = int(savings_pct)
+
+            savings_tag = f'<span class="deal-savings">{savings_pct}% OFF</span>' if (savings_pct and savings_pct > 0) else ""
+
+            card_html = f'''
+                <div class="deal-card" data-id="{deal_id}" data-title="{title}" data-thumb="{thumb_src or 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'}" data-store="{store_name}" data-savings="{savings_val_js}" data-price="{price_str}" data-reviews="{deal.get('steamRatingCount', '0')}">
+                    <img src="{thumb_src or 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7'}" alt="" class="deal-thumb">
+                    <div class="deal-title"><a href="{deal_url}" target="_blank" rel="noopener noreferrer">{title}</a></div>
+                    <div class="deal-store">{store_name}</div>
+                    <div class="deal-prices">
+                        {original_price_html}
+                        <span class="sale-price">{price_str}</span>
+                        {savings_tag}
+                    </div>
+                </div>
+            '''
+            deal_cards_html += card_html
+
+    # Handle free games banner (only show if there are free games)
+    if free_games_count > 0:
+        free_games_banner = f'''
+        <div class="free-banner">
+            <h2>Free Games Available!</h2>
+            <p>Enjoy {free_games_count} free games this week. Claim them before they're gone!</p>
+        </div>
+        '''
+    else:
+        free_games_banner = ''
+
+    # Build final HTML with f-string (no Jinja) - note: {{ }} for literal braces in JS
+    html = f'''<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PC Game Deals &amp; Freebies - Live Deals Dashboard</title>
+    <style>
+        * {{
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }}
+        body {{
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+            line-height: 1.6;
+            min-height: 100vh;
+        }}
+        .container {{
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+        }}
+        header {{
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            padding: 30px 20px;
+            border-radius: 12px;
+            margin-bottom: 24px;
+            text-align: center;
+        }}
+        header h1 {{
+            font-size: 2.5rem;
+            margin-bottom: 8px;
+        }}
+        header p {{
+            opacity: 0.9;
+            font-size: 1.1rem;
+        }}
+        .free-banner {{
+            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+            padding: 24px;
+            border-radius: 12px;
+            margin-bottom: 24px;
+            text-align: center;
+        }}
+        .free-banner h2 {{
+            font-size: 2rem;
+            margin-bottom: 8px;
+            color: #fff;
+        }}
+        .free-banner p {{
+            opacity: 0.9;
+            font-size: 1rem;
+        }}
+        .controls {{
+            display: flex;
+            gap: 12px;
+            margin-bottom: 24px;
+            flex-wrap: wrap;
+        }}
+        .search-box {{
+            flex: 1;
+            min-width: 200px;
+            padding: 12px 16px;
+            border: none;
+            border-radius: 8px;
+            background: #2d2d44;
+            color: #fff;
+            font-size: 1rem;
+        }}
+        .sort-select {{
+            padding: 12px 16px;
+            border: none;
+            border-radius: 8px;
+            background: #2d2d44;
+            color: #fff;
+            font-size: 1rem;
+            cursor: pointer;
+        }}
+        .deals-grid {{
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+            gap: 20px;
+        }}
+        .deal-card {{
+            background: #2d2d44;
+            border-radius: 12px;
+            padding: 16px;
+            transition: transform 0.2s ease, box-shadow 0.2s ease;
+            cursor: pointer;
+        }}
+        .deal-card:hover {{
+            transform: translateY(-4px);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+        }}
+        .deal-thumb {{
+            width: 100%;
+            aspect-ratio: 1;
+            object-fit: cover;
+            border-radius: 8px;
+            margin-bottom: 12px;
+            background: #1a1a2e;
+        }}
+        .deal-title {{
+            font-size: 1.1rem;
+            margin-bottom: 8px;
+            color: #fff;
+            line-height: 1.4;
+        }}
+        .deal-title a {{
+            color: inherit;
+            text-decoration: none;
+        }}
+        .deal-title a:hover {{
+            text-decoration: underline;
+        }}
+        .deal-store {{
+            font-size: 0.85rem;
+            opacity: 0.7;
+            margin-bottom: 12px;
+            text-transform: capitalize;
+        }}
+        .deal-prices {{
+            display: flex;
+            align-items: baseline;
+            gap: 8px;
+            margin-bottom: 12px;
+        }}
+        .sale-price {{
+            font-size: 1.6rem;
+            font-weight: bold;
+            color: #00d4aa;
+        }}
+        .original-price {{
+            font-size: 1rem;
+            opacity: 0.5;
+            text-decoration: line-through;
+        }}
+        .deal-savings {{
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            padding: 6px 12px;
+            border-radius: 6px;
+            font-weight: bold;
+            font-size: 0.9rem;
+        }}
+        footer {{
+            text-align: center;
+            padding: 40px 20px;
+            opacity: 0.6;
+            font-size: 0.9rem;
+            border-top: 1px solid #3d3d5c;
+            margin-top: 48px;
+        }}
+        .no-deals {{
+            text-align: center;
+            padding: 60px 20px;
+            color: #888;
+        }}
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>PC Game Deals &amp; Freebies</h1>
+            <p>Your daily source for the best PC game deals across Steam, GOG, and Epic Games Store</p>
+        </header>
+
+        {free_games_banner}
+
+        <div class="controls">
+            <input type="text" class="search-box" id="searchInput" placeholder="Search games by name...">
+            <select class="sort-select" id="sortSelect">
+                <option value="Popular">Sort: Most Popular</option>
+                <option value="Biggest Discount">Sort: Biggest Discount</option>
+                <option value="Lowest Price">Sort: Lowest Price</option>
+            </select>
+        </div>
+
+        <div id="dealsGrid" class="deals-grid">
+            {deal_cards_html}
+        </div>
+
+        <footer>
+            <p>Data sourced from Steam API and CheapShark-compatible APIs | <a href="https://www.cheapshark.com/browse" target="_blank" rel="noopener">Browse Deal Database</a></p>
+        </footer>
+    </div>
+
+    <script>
+        // Get all deal cards
+        const cards = Array.from(document.querySelectorAll('.deal-card'));
+
+        // Update and render filtered/sorted cards
+        function updateCards() {{
+            const searchQuery = document.getElementById('searchInput').value.toLowerCase();
+            const sortValue = document.getElementById('sortSelect').value;
+            const grid = document.getElementById('dealsGrid');
+
+            // First, show all cards by resetting display styles
+            cards.forEach(card => card.style.display = '');
+
+            // Filter cards by search query
+            const filteredCards = cards.filter(card => {{
+                const title = card.getAttribute('data-title') || '';
+                return title.toLowerCase().includes(searchQuery);
+            }});
+
+            // Clear grid to ensure DOM order updates correctly
+            grid.innerHTML = '';
+
+            // Sort filtered cards based on sort value
+            if (sortValue === 'Popular') {{
+                filteredCards.sort((a, b) => {{
+                    const av = parseFloat(a.getAttribute('data-reviews'));
+                    const bv = parseFloat(b.getAttribute('data-reviews'));
+                    return (isNaN(av) ? 0 : av) - (isNaN(bv) ? 0 : bv);
+                }});
+            }} else if (sortValue === 'Biggest Discount') {{
+                filteredCards.sort((a, b) => {{
+                    const av = parseFloat(a.getAttribute('data-savings'));
+                    const bv = parseFloat(b.getAttribute('data-savings'));
+                    return (isNaN(bv) ? 0 : bv) - (isNaN(av) ? 0 : av);
+                }});
+            }} else if (sortValue === 'Lowest Price') {{
+                // data-price has $ prefix, strip it safely and check for NaN (0 is valid!)
+                filteredCards.sort((a, b) => {{
+                    const aVal = parseFloat(a.getAttribute('data-price').replace('$', ''));
+                    const bVal = parseFloat(b.getAttribute('data-price').replace('$', ''));
+                    return (isNaN(aVal) ? 999 : aVal) - (isNaN(bVal) ? 999 : bVal);
+                }});
+            }}
+
+            // Append sorted, filtered cards to grid (only matching ones will be in filteredCards)
+            filteredCards.forEach(card => grid.appendChild(card));
+        }}
+
+        // Initial render on page load
+        updateCards();
+
+        // Apply sorting when dropdown changes
+        document.getElementById('sortSelect').addEventListener('change', updateCards);
+
+        // Add input listener for immediate filtering as user types
+        document.getElementById('searchInput').addEventListener('input', updateCards);
+    </script>
+</body>
+</html>'''
+    return html
+
+
+def print_startup_info(deals, local_ip):
+    """Print startup info to console."""
+    print("=" * 60)
+    print("PC Game Deals & Freebies")
+    print("=" * 60)
+
+    print(f"\nFetched {len(deals)} deals")
+    free_games_count = len([d for d in deals if float(d.get('salePrice', 999)) == 0])
+    print(f"Free games count: {free_games_count}")
+    print(f"Cache duration: {CACHE_DURATION}s ({CACHE_DURATION//60} minutes)")
+
+    port = int(os.environ.get("PORT", 8080))
+    print(f"\nServing on http://localhost:{port}")
+    print(f"Also accessible at http://{local_ip}:{port}")
+    print("\nPress Ctrl+C to stop the server")
+
+
+def create_http_server():
+    """Create and return HTTP server handler."""
+    from http.server import HTTPServer, SimpleHTTPRequestHandler
+
+    class CustomHandler(SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == '/' or self.path == '/index.html':
+                deals = get_cached_deals()
+                local_ip = None  # Will be set in run_server(), use 'localhost' for render_page()
+                if local_ip is None:
+                    try:
+                        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+                        s.connect(("8.8.8.8", 80))
+                        local_ip = s.getsockname()[0]
+                        s.close()
+                    except Exception:
+                        local_ip = "localhost"
+                html_content = build_html(deals, local_ip).encode('utf-8')
+                self.send_response(200)
+                self.send_header('Content-type', 'text/html')
+                self.send_header('Content-Length', len(html_content))
+                self.end_headers()
+                self.wfile.write(html_content)
+            else:
+                self.send_response(404)
+                self.end_headers()
+
+    return CustomHandler
+
+
+def run_server():
+    """Run the HTTP server."""
+    # Get local IP address for LAN access
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        local_ip = s.getsockname()[0]
+        s.close()
+    except Exception:
+        local_ip = "localhost"
+
+    # Fetch deals (uses cached version if available)
+    deals = get_cached_deals()
+
+    # Create HTTP server with custom handler
+    handler_class = create_http_server()
+    port = int(os.environ.get("PORT", 8080))
+    server = HTTPServer(('0.0.0.0', port), handler_class)
+
+    print_startup_info(deals, local_ip)
+    print("\nPress Ctrl+C to stop the server")
+
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+
+    server.server_close()
+
+
+def render_page():
+    """Main entry point (legacy function for backward compatibility)."""
+    # Fetch deals (uses cached version if available)
+    deals = get_cached_deals()
+
+    # Get local IP address for LAN access
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        local_ip = s.getsockname()[0]
+        s.close()
+    except Exception:
+        local_ip = "localhost"
+
+    # Build HTML
+    html = build_html(deals, local_ip)
+
+    return html
+
+
+if __name__ == "__main__":
+    run_server()

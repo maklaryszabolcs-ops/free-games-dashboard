@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PC Game Deals & Freebies - Live Deals Dashboard</title>
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+            background: #1a1a2e;
+            color: #eee;
+            line-height: 1.6;
+            min-height: 100vh;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            padding: 20px;
+        }
+        header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            padding: 30px 20px;
+            border-radius: 12px;
+            margin-bottom: 24px;
+            text-align: center;
+        }
+        header h1 {
+            font-size: 2.5rem;
+            margin-bottom: 8px;
+        }
+        header p {
+            opacity: 0.9;
+            font-size: 1.1rem;
+        }
+        .free-banner {
+            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+            padding: 24px;
+            border-radius: 12px;
+            margin-bottom: 24px;
+            text-align: center;
+        }
+        .free-banner h2 {
+            font-size: 2rem;
+            margin-bottom: 8px;
+            color: #fff;
+        }
+        .free-banner p {
+            opacity: 0.9;
+            font-size: 1rem;
+        }
+        .controls {
+            display: flex;
+            gap: 12px;
+            margin-bottom: 24px;
+            flex-wrap: wrap;
+        }
+        .search-box {
+            flex: 1;
+            min-width: 200px;
+            padding: 12px 16px;
+            border: none;
+            border-radius: 8px;
+            background: #2d2d44;
+            color: #fff;
+            font-size: 1rem;
+        }
+        .sort-select {
+            padding: 12px 16px;
+            border: none;
+            border-radius: 8px;
+            background: #2d2d44;
+            color: #fff;
+            font-size: 1rem;
+            cursor: pointer;
+        }
+        .deals-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fill, minmax(320px, 1fr));
+            gap: 20px;
+        }
+        .deal-card {
+            background: #2d2d44;
+            border-radius: 12px;
+            padding: 16px;
+            transition: transform 0.2s ease, box-shadow 0.2s ease;
+        }
+        .deal-card:hover {
+            transform: translateY(-4px);
+            box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+        }
+        .deal-thumb {
+            width: 100%;
+            aspect-ratio: 1;
+            object-fit: cover;
+            border-radius: 8px;
+            margin-bottom: 12px;
+            background: #1a1a2e;
+        }
+        .deal-title {
+            font-size: 1.1rem;
+            margin-bottom: 8px;
+            color: #fff;
+            line-height: 1.4;
+        }
+        .deal-title a {
+            color: inherit;
+            text-decoration: none;
+        }
+        .deal-title a:hover {
+            text-decoration: underline;
+        }
+        .deal-store {
+            font-size: 0.85rem;
+            opacity: 0.7;
+            margin-bottom: 12px;
+            text-transform: capitalize;
+        }
+        .deal-prices {
+            display: flex;
+            align-items: baseline;
+            gap: 8px;
+            margin-bottom: 12px;
+        }
+        .sale-price {
+            font-size: 1.6rem;
+            font-weight: bold;
+            color: #00d4aa;
+        }
+        .original-price {
+            font-size: 1rem;
+            opacity: 0.5;
+            text-decoration: line-through;
+        }
+        .deal-savings {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            padding: 6px 12px;
+            border-radius: 6px;
+            font-weight: bold;
+            font-size: 0.9rem;
+        }
+        .deal-link {
+            display: block;
+            margin-top: 12px;
+            text-align: center;
+            padding: 10px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: #fff;
+            text-decoration: none;
+            border-radius: 8px;
+            font-weight: 500;
+            transition: opacity 0.2s ease;
+        }
+        .deal-link:hover {
+            opacity: 0.9;
+        }
+        .no-deals {
+            text-align: center;
+            padding: 60px 20px;
+            color: #888;
+        }
+        footer {
+            text-align: center;
+            padding: 40px 20px;
+            opacity: 0.6;
+            font-size: 0.9rem;
+            border-top: 1px solid #3d3d5c;
+            margin-top: 48px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <header>
+            <h1>PC Game Deals & Freebies</h1>
+            <p>Your daily source for the best PC game deals across Steam, GOG, and Epic Games Store</p>
+        </header>
+
+        <div class="free-banner">
+            <h2>Free Games Available!</h2>
+            <p>Enjoy {{ free_games_count }} free games this week. Claim them before they're gone!</p>
+        </div>
+
+        <div class="controls">
+            <input type="text" class="search-box" id="searchInput" placeholder="Search games by name...">
+            <select class="sort-select" id="sortSelect">
+                <option value="Popular">Sort: Most Popular</option>
+                <option value="Biggest Discount">Sort: Biggest Discount</option>
+                <option value="Lowest Price">Sort: Lowest Price</option>
+            </select>
+        </div>
+
+        <div id="dealsGrid" class="deals-grid">
+            {% for deal in deals %}
+            <div class="deal-card" data-id="{{ deal.dealID }}" data-title="{{ html_escape(deal.title) }}" data-thumb="{{ html_escape(deal.thumb) if deal.thumb else 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' }}" data-store="{{ get_store_name(deal.storeID) }}" data-savings="{{ deal.savings | default(0) }}%" data-price="{{ format_price(deal.salePrice) }}">
+                <img class="deal-thumb" src="{{ html_escape(deal.thumb) if deal.thumb else 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7' }}" alt="{{ html_escape(deal.title) }}">
+                <h3 class="deal-title">
+                    <a href="{{ html_escape(deal.url) if deal.url else '#' }}">{{ html_escape(deal.title) }}</a>
+                </h3>
+                <p class="deal-store">{{ get_store_name(deal.storeID) }}</p>
+                <div class="deal-prices">
+                    <span class="sale-price">{{ format_price(deal.salePrice) }}</span>
+                    {% if deal.originalPrice %}
+                    <span class="original-price">${{ float(deal.originalPrice) | round(2) }}</span>
+                    {% endif %}
+                </div>
+                {% if deal.savings and deal.savings | int > 0 %}
+                <span class="deal-savings">{{ deal.savings }}% OFF</span>
+                {% endif %}
+                <a href="{{ html_escape(deal.url) if deal.url else '#'" class="deal-link">View on {{ get_store_name(deal.storeID) }}</a>
+            </div>
+            {% endfor %}
+        </div>
+
+        <footer>
+            <p>PC Game Deals & Freebies - Updated every 10 minutes</p>
+        </footer>
+    </div>
+
+    <script>
+        // Fetch deals from the Python server (which has already cached them)
+        // The page is static - deals are loaded into the template from Python
+
+        document.getElementById('searchInput').addEventListener('input', function(e) {
+            const searchTerm = e.target.value.toLowerCase();
+            const cards = document.querySelectorAll('.deal-card');
+
+            cards.forEach(card => {
+                const title = card.getAttribute('data-title') || '';
+                const thumb = card.getAttribute('data-thumb') || '';
+                const isVisible = searchTerm === '' ||
+                    title.includes(searchTerm) ||
+                    thumb.toLowerCase().includes(searchTerm);
+                card.style.display = isVisible ? 'block' : 'none';
+            });
+        });
+
+        document.getElementById('sortSelect').addEventListener('change', function(e) {
+            const sortValue = e.target.value;
+            const cards = Array.from(document.querySelectorAll('.deal-card'));
+
+            if (sortValue === 'Popular') {
+                cards.sort((a, b) => {
+                    const aRating = parseInt(a.getAttribute('data-rating') || '0');
+                    const bRating = parseInt(b.getAttribute('data-rating') || '0');
+                    return bRating - aRating;
+                });
+            } else if (sortValue === 'Biggest Discount') {
+                cards.sort((a, b) => {
+                    const aSavings = parseFloat(a.getAttribute('data-savings') || '0');
+                    const bSavings = parseFloat(b.getAttribute('data-savings') || '0');
+                    return bSavings - aSavings;
+                });
+            } else if (sortValue === 'Lowest Price') {
+                cards.sort((a, b) => {
+                    const aPrice = parseFloat(a.getAttribute('data-price') || '999.99');
+                    const bPrice = parseFloat(b.getAttribute('data-price') || '999.99');
+                    return aPrice - bPrice;
+                });
+            }
+
+            const grid = document.getElementById('dealsGrid');
+            cards.forEach(card => grid.appendChild(card));
+        });
+    </script>
+</body>
+</html>
